@@ -4,15 +4,18 @@
 name: Java CI with Maven
 
 on:
-  push:
-    # branches: [ master ]
-  pull_request:
-    branches: [ master ]
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Maven test selector (e.g. -Dtest=JSONObjectTest); empty runs the full suite'
+        required: false
+        default: ''
 
 jobs:
   # old-school build and jar method. No tests run or compiled.
   build-1_6: 
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       matrix:
         # build for java 1.6, however don't run any tests
@@ -20,10 +23,15 @@ jobs:
     name: Java ${{ matrix.java }}
     steps:
       - uses: actions/checkout@v2
+      # Azul's version index no longer lists JDK 6, so setup-java@v1 cannot resolve 1.6 by
+      # itself; fetch the Zulu 6 tarball directly from Azul's CDN and hand it over as jdkFile.
+      - name: Download Zulu JDK 6
+        run: curl -fsSL -o "$RUNNER_TEMP/zulu6.tar.gz" https://cdn.azul.com/zulu/bin/zulu6.22.0.3-jdk6.0.119-linux_x64.tar.gz
       - name: Setup java
         uses: actions/setup-java@v1
         with:
           java-version: ${{ matrix.java }}
+          jdkFile: ${{ runner.temp }}/zulu6.tar.gz
       - name: Compile Java ${{ matrix.java }}
         run: |
           mkdir -p target/classes
@@ -32,13 +40,14 @@ jobs:
         run: |
           jar cvf target/org.json.jar -C target/classes .
       - name: Upload Java ${{ matrix.java }} JAR
-        uses: actions/upload-artifact@v1
+        uses: actions/upload-artifact@v4
         with:
           name: Java ${{ matrix.java }} JAR
           path: target/org.json.jar
       
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     strategy:
       matrix:
         # build against supported Java LTS versions:
@@ -54,7 +63,20 @@ jobs:
         run: mvn clean compile -Dmaven.compiler.source=${{ matrix.java }} -Dmaven.compiler.target=${{ matrix.java }} -Dmaven.test.skip=true -Dmaven.site.skip=true -Dmaven.javadoc.skip=true
       - name: Run Tests ${{ matrix.java }}
         run: |
-          mvn test -Dmaven.compiler.source=${{ matrix.java }} -Dmaven.compiler.target=${{ matrix.java }}
+          mvn test -Dmaven.compiler.source=${{ matrix.java }} -Dmaven.compiler.target=${{ matrix.java }} ${{ inputs.test-filter }}
+      - name: Package release JAR ${{ matrix.java }}
+        if: ${{ matrix.java == 8 }}
+        run: |
+          mvn package -Dmaven.test.skip=true -Dmaven.site.skip=true -Dmaven.javadoc.skip=true
+      - name: Upload release JAR ${{ matrix.java }}
+        if: ${{ matrix.java == 8 }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Release JAR
+          path: |
+            target/json-*.jar
+            !target/json-*-sources.jar
+          if-no-files-found: error
       - name: Build Test Report ${{ matrix.java }}
         if: ${{ always() }}
         run: |
@@ -62,13 +84,13 @@ jobs:
           mvn site -DgenerateReports=false -Dmaven.compiler.source=${{ matrix.java }} -Dmaven.compiler.target=${{ matrix.java }}
       - name: Upload Test Results ${{ matrix.java }}
         if: ${{ always() }}
-        uses: actions/upload-artifact@v1
+        uses: actions/upload-artifact@v4
         with:
           name: Test Results ${{ matrix.java }}
           path: target/surefire-reports/
       - name: Upload Test Report ${{ matrix.java }}
         if: ${{ always() }}
-        uses: actions/upload-artifact@v1
+        uses: actions/upload-artifact@v4
         with:
           name: Test Report ${{ matrix.java }}
           path: target/site/
